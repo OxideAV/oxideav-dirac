@@ -1,7 +1,7 @@
 //! Dirac core-syntax **intra reference** encoder (round 2).
 //!
 //! Mirrors [`crate::picture_core::core_transform_component`] +
-//! [`crate::picture::decode_core_syntax_picture`] on the encode side.
+//! `crate::picture::decode_core_syntax_picture` on the encode side.
 //!
 //! Until now the only intra path the crate could emit was VC-2 HQ
 //! (`encoder::encode_hq_intra_picture`, parse codes `0xE8` / `0xEC`).

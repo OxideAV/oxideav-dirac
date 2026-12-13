@@ -82,14 +82,14 @@ pub trait InterSample: Copy + sealed::Sealed + 'static {
 
     /// Clip depth handed to the §15.8.11 half-pel upsampler when the
     /// ME search scores against **unsigned** source samples
-    /// ([`build_upref`]): one bit above the sample width, so the spec's
+    /// (`build_upref`): one bit above the sample width, so the spec's
     /// `[-2^(d-1), 2^(d-1)-1]` clip holds the full unsigned range plus
     /// the 8-tap filter's small overshoot. `9` for `u8` (clip
     /// `[-256, 255]`), `17` for `u16` (clip `[-65536, 65535]`).
     const ME_UPREF_DEPTH: u32;
 
     /// Mid-range offset used by the ME-side *signed* decoder-mirroring
-    /// paths ([`build_upref_signed`], the OBMC-aware SSE scoring):
+    /// paths (`build_upref_signed`, the OBMC-aware SSE scoring):
     /// `2^(width-1)` — `128` for `u8`, `32768` for `u16`. This is an
     /// encoder-side scoring convention only; the residue math that
     /// reaches the wire recentres by the **sequence** depth
@@ -354,7 +354,7 @@ pub struct InterEncoderParams {
     pub inter_adaptive_int_pel_post_obmc: bool,
     /// **Post-OBMC bipred refinement pass** for the **2-ref (B-picture)**
     /// path (round-95). The bipred analogue of the 1-ref
-    /// [`inter_adaptive_int_pel_post_obmc`] (round-80) post-OBMC re-
+    /// `inter_adaptive_int_pel_post_obmc` (round-80) post-OBMC re-
     /// evaluation pass.
     ///
     /// After [`bipred_select_modes`] picks the per-block
@@ -602,7 +602,7 @@ pub enum GlobalMotionModel {
 /// [`estimate_global_pan_config`].
 ///
 /// Runs the same motion search [`encode_inter_picture`] will commit to
-/// the wire ([`inter_mv_grid`]), fits the requested [`GlobalMotionModel`]
+/// the wire (`inter_mv_grid`), fits the requested [`GlobalMotionModel`]
 /// to the per-block MVs by least squares (with one trimmed refit so a
 /// minority of foreground blocks cannot drag the camera model), and
 /// quantises the fit onto the exact integer parameterisation the

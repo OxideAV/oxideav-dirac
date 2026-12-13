@@ -88,7 +88,7 @@ pub struct EncoderParams {
     /// are independent and may be quantised at its own qindex without
     /// any cross-slice coupling. If even qindex 127 overflows the
     /// target the search keeps 127 (the length byte is still bounded by
-    /// the 255 cap the `debug_assert!` in [`encode_hq_slice`] guards).
+    /// the 255 cap the `debug_assert!` in `encode_hq_slice` guards).
     pub slice_size_target: Option<u32>,
     /// Bitstream major version selector for the `transform_parameters()`
     /// block. `2` (default) writes the v2 syntax — no
@@ -101,7 +101,7 @@ pub struct EncoderParams {
     /// wavelet_index` and `dwt_depth_ho = 0` and the IDWT therefore
     /// matches the v2 process verbatim. Callers MUST also set the
     /// sequence header's `parse_parameters.version_major` to `3` so the
-    /// decoder dispatches into [`crate::picture::parse_extended_transform_parameters`].
+    /// decoder dispatches into `crate::picture::parse_extended_transform_parameters`.
     /// Asymmetric (non-default) emission is configured via
     /// [`Self::extended_transform_override`].
     pub major_version: u32,
@@ -482,7 +482,7 @@ fn choose_hq_slice_qindex(
 /// compared against). With [`EncoderParams::slice_size_target`] = `None`
 /// every pair carries `params.qindex` and the resulting length. This is
 /// drift-proof against the emit path because both call the same
-/// [`choose_hq_slice_qindex`] / [`hq_component_length_byte`] helpers.
+/// `choose_hq_slice_qindex` / `hq_component_length_byte` helpers.
 pub fn hq_slice_qindexes(
     sequence: &SequenceHeader,
     params: &EncoderParams,
@@ -538,7 +538,7 @@ pub fn hq_slice_qindexes(
 /// quantises at `qindex`, and serialises every slice.
 ///
 /// Mirrors [`encode_hq_intra_picture`] exactly for the content-dependent
-/// per-slice size, but with the per-slice [`choose_hq_slice_qindex`]
+/// per-slice size, but with the per-slice `choose_hq_slice_qindex`
 /// search replaced by the supplied `qindex` for every slice. Used by
 /// [`pick_hq_picture_qindex`] to walk qindex space against a picture-byte
 /// budget.
@@ -601,7 +601,7 @@ pub fn hq_picture_payload_bytes_at_qindex(
 /// `qindex` in `params.qindex.min(127)..=127` for which the constant-qindex
 /// picture size ≤ `target_bytes`. If even qindex 127 overflows, return 127
 /// (the most aggressive quantiser available; the §13.5.4 length-byte cap
-/// of 255 still applies via the `debug_assert!` in [`encode_hq_slice`]).
+/// of 255 still applies via the `debug_assert!` in `encode_hq_slice`).
 ///
 /// `params.slice_size_target` is **ignored** by this picker — it forces a
 /// single picture-level qindex onto every slice, mirroring LD's
@@ -612,7 +612,7 @@ pub fn hq_picture_payload_bytes_at_qindex(
 /// Monotone in `target_bytes`: a smaller budget can only push the chosen
 /// qindex up (or leave it). HQ picture bytes shrink monotonically with
 /// increasing qindex because the dead-zone forward quantiser
-/// ([`quantise_coeff`]) drives more coefficients toward zero, which the
+/// (`quantise_coeff`) drives more coefficients toward zero, which the
 /// interleaved exp-Golomb coder encodes with fewer bits.
 ///
 /// Source of truth: BBC Dirac Specification v2.2.3 §13.5.2, §13.5.4.
@@ -1693,7 +1693,7 @@ fn slice_bytes(slices_x: u32, numer: u32, denom: u32, sx: u32, sy: u32) -> u32 {
     (a - b) as u32
 }
 
-/// Forward counterpart to [`intra_dc_prediction`]: subtract from each
+/// Forward counterpart to `intra_dc_prediction`: subtract from each
 /// LL coefficient the `mean3` of its already-processed neighbours.
 /// After this runs the decoder's `intra_dc_prediction` recovers the
 /// originals exactly.
@@ -1735,7 +1735,7 @@ pub fn forward_dc_prediction(band: &mut SubbandData) {
 
 /// Encode a single LD intra picture payload (no parse info).
 ///
-/// Mirrors [`crate::picture::decode_low_delay_picture`] on the LD path:
+/// Mirrors `crate::picture::decode_low_delay_picture` on the LD path:
 /// picture number, transform parameters, then `slices_x * slices_y`
 /// slices each of exactly `slice_bytes(sx, sy)` bytes.
 pub fn encode_ld_intra_picture(
@@ -1840,7 +1840,7 @@ fn encode_ld_intra_picture_from_pyramids(
 /// Number of bytes a complete LD picture payload occupies when
 /// `params` is used verbatim. Independent of the input samples and of
 /// `params.qindex` — every LD slice writes exactly `slice_bytes(sx,sy)`
-/// bytes (the Funnel-bounded 1-padding in [`write_funnel_bounded`] keeps
+/// bytes (the Funnel-bounded 1-padding in `write_funnel_bounded` keeps
 /// each slice's emitted byte count equal to its budget regardless of
 /// quantiser or content). Picture-byte count = `picture_header(4) +
 /// byte-aligned transform_parameters + slice_bytes_numer`.
@@ -3303,7 +3303,7 @@ pub struct HqPictureRate {
 ///
 /// The picker **never overshoots** the requested budget on the budget
 /// it was given (the §13.5.4 length-byte cap is the only edge case,
-/// guarded by `debug_assert!` in [`encode_hq_slice`]); if even q=127
+/// guarded by `debug_assert!` in `encode_hq_slice`); if even q=127
 /// cannot fit the budget the picker returns 127 and the actual bytes
 /// land at the q=127 floor for that picture's content — a graceful
 /// degradation rather than an encode failure.
