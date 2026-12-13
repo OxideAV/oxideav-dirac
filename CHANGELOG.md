@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.0.11](https://github.com/OxideAV/oxideav-dirac/compare/v0.0.10...v0.0.11) - 2026-12-13
+
+### Other
+
+- Iterate over decoder output samples in format tests
+- Require all frames and complete references in opt-in corpus tests
+- Repair rustdoc links and mark literal notation as code
+- API hygiene: SequenceHeader becomes non_exhaustive
+
 ### Changed
 
 - `#[non_exhaustive]` on `sequence::SequenceHeader` (it carries
