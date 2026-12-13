@@ -171,10 +171,10 @@ fn arena_frame_header_is_exact_for_16bit_420() {
         Frame::Video(v) => v,
         other => panic!("expected video frame, got {other:?}"),
     };
-    for i in 0..3 {
+    for (i, plane) in vf.planes[..3].iter().enumerate() {
         assert_eq!(
             af.plane(i).expect("plane"),
-            &vf.planes[i].data[..],
+            &plane.data[..],
             "plane {i} bytes must match the receive_frame packing"
         );
     }
