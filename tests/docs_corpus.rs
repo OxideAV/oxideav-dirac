@@ -1,3 +1,6 @@
+//! Run with `cargo test --test docs_corpus -- --ignored` after staging
+//! the separate `docs/video/dirac/fixtures` corpus. Missing inputs fail the run.
+//!
 //! Integration tests against the docs/video/dirac/ fixture corpus.
 //!
 //! Each fixture under `../../docs/video/dirac/fixtures/<name>/` ships an
@@ -13,13 +16,7 @@
 //! [`DiracDecoder`] and reports the per-fixture pixel-match rate +
 //! per-plane PSNR against the expected YUV.
 //!
-//! Acceptance:
-//! * `Tier::BitExact` — must round-trip exactly. Failure = CI red.
-//! * `Tier::ReportOnly` — divergence is logged but the test does NOT
-//!   fail. All fixtures land here at first commit; promote individual
-//!   cases to `BitExact` as the in-tree Dirac decoder closes the
-//!   underlying gap (LD profile, OBMC inter, 4:2:2, interlaced,
-//!   per-picture wavelet switch, …).
+//! All frames, including deep-colour planes, must match byte for byte.
 //!
 //! Workspace policy: this driver was written from the specs alone.
 //! Spec authority: SMPTE ST 2042-1 / -2 (VC-2) and the Dirac BBC
@@ -42,9 +39,7 @@ fn fixture_dir(name: &str) -> PathBuf {
 }
 
 /// Per-frame decode result against the per-frame slice of
-/// `expected.yuv`. Counters are in bytes — the corpus is 8-bit
-/// throughout, and our 8-bit decode path produces one byte per
-/// sample with stride==width, so byte == sample comparisons line up.
+/// the reference. Counters are in bytes, including for deep-colour planes.
 #[derive(Default)]
 struct FrameDiff {
     y_total: usize,
@@ -112,7 +107,8 @@ fn diff_plane(our: &[u8], refp: &[u8]) -> (usize, usize, i32, u64) {
     let mut ex = 0usize;
     let mut max = 0i32;
     let mut sse: u64 = 0;
-    let n = our.len().min(refp.len());
+    assert_eq!(our.len(), refp.len());
+    let n = our.len();
     for i in 0..n {
         let d = (our[i] as i32 - refp[i] as i32).abs();
         if d == 0 {
@@ -124,27 +120,6 @@ fn diff_plane(our: &[u8], refp: &[u8]) -> (usize, usize, i32, u64) {
         sse += (d as u64) * (d as u64);
     }
     (n, ex, max, sse)
-}
-
-#[derive(Clone, Copy, Debug)]
-#[allow(dead_code)] // BitExact unused at first commit; promote fixtures over time.
-enum Tier {
-    /// Must decode bit-exactly. Test fails on any divergence.
-    BitExact,
-    /// Decode is permitted to diverge from the reference; the
-    /// per-fixture stats are logged but the test does not fail.
-    /// Promote to `BitExact` once the underlying gap is closed.
-    ReportOnly,
-    /// Decode must match the reference to at least `min_match_pct` of
-    /// samples, with per-plane maxima no larger than `max_luma` /
-    /// `max_chroma`. A regression that reopens a closed sub-gap (e.g.
-    /// the §15.8.5 per-component intra-DC fix) trips this even though
-    /// the fixture is not yet fully bit-exact.
-    Bounded {
-        min_match_pct: f64,
-        max_luma: i32,
-        max_chroma: i32,
-    },
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -177,7 +152,6 @@ struct CorpusCase {
     /// may differ from our decode order — see the per-fixture comment.
     n_frames: usize,
     sub: Subsampling,
-    tier: Tier,
     /// Bytes per stored sample, in both our decoder's output planes
     /// and `expected.yuv`: 1 for the 8-bit fixtures, 2 for the
     /// deep-colour fixtures (LE 16-bit words — `Yuv420P10/12/16Le`
@@ -189,40 +163,14 @@ struct CorpusCase {
     bytes_per_sample: usize,
 }
 
-struct DecodeReport {
-    per_frame: Vec<Result<FrameDiff, String>>,
-    visible_produced: usize,
-    /// Top-level error (if `send_packet` or `receive_frame` returned
-    /// something non-`NeedMore`). Recorded for the report; does NOT
-    /// stop subsequent drains.
-    fatal: Option<String>,
-}
-
-fn decode_fixture(case: &CorpusCase) -> Option<DecodeReport> {
+fn decode_fixture(case: &CorpusCase) -> Vec<Result<FrameDiff, String>> {
     let dir = fixture_dir(case.name);
     let drc_path = dir.join("input.drc");
     let yuv_path = dir.join("expected.yuv");
     let trace_path = dir.join("trace.txt");
     let trace_gz_path = dir.join("trace.txt.gz");
-    let drc = match fs::read(&drc_path) {
-        Ok(b) => b,
-        Err(e) => {
-            eprintln!(
-                "skip {}: missing {} ({e}). docs/ corpus is in the workspace \
-                 umbrella repo; the standalone crate checkout has no fixtures.",
-                case.name,
-                drc_path.display()
-            );
-            return None;
-        }
-    };
-    let yuv_ref = match fs::read(&yuv_path) {
-        Ok(b) => b,
-        Err(e) => {
-            eprintln!("skip {}: missing {} ({e})", case.name, yuv_path.display());
-            return None;
-        }
-    };
+    let drc = fs::read(&drc_path).unwrap_or_else(|e| panic!("{}: {e}", drc_path.display()));
+    let yuv_ref = fs::read(&yuv_path).unwrap_or_else(|e| panic!("{}: {e}", yuv_path.display()));
     let trace_for_log = if trace_path.exists() {
         trace_path.display().to_string()
     } else {
@@ -254,11 +202,8 @@ fn decode_fixture(case: &CorpusCase) -> Option<DecodeReport> {
     // `receive_frame` call.
     let mut dec = DiracDecoder::new(CodecId::new(oxideav_dirac::CODEC_ID_STR));
     let pkt = Packet::new(0, TimeBase::new(1, 25), drc);
-    let mut fatal: Option<String> = None;
-    if let Err(e) = dec.send_packet(&pkt) {
-        fatal = Some(format!("send_packet: {e:?}"));
-    }
-    let _ = dec.flush();
+    dec.send_packet(&pkt).expect("fixture send_packet");
+    dec.flush().expect("fixture flush");
 
     let (cw, ch) = case.sub.chroma_dims(case.width, case.height);
     let y_size = case.width * case.height * case.bytes_per_sample;
@@ -278,25 +223,25 @@ fn decode_fixture(case: &CorpusCase) -> Option<DecodeReport> {
     loop {
         match dec.receive_frame() {
             Ok(Frame::Video(vf)) => decoded.push(vf),
-            Ok(_) => continue,
+            Ok(_) => panic!("{}: expected video", case.name),
             Err(Error::NeedMore) | Err(Error::Eof) => break,
-            Err(e) => {
-                let msg = format!("after {} frames: receive_frame: {e:?}", decoded.len());
-                if fatal.is_none() {
-                    fatal = Some(msg);
-                }
-                break;
-            }
+            Err(e) => panic!(
+                "{}: receive_frame after {} frames: {e}",
+                case.name,
+                decoded.len()
+            ),
         }
     }
     decoded.sort_by_key(|f| f.pts.unwrap_or(0));
-    let visible_idx_total = decoded.len();
+    assert_eq!(
+        decoded.len(),
+        case.n_frames,
+        "{}: visible frame count",
+        case.name
+    );
 
     let mut per_frame: Vec<Result<FrameDiff, String>> = Vec::with_capacity(case.n_frames);
     for (visible_idx, vf) in decoded.into_iter().enumerate() {
-        if visible_idx >= case.n_frames {
-            continue;
-        }
         let ref_off = visible_idx * frame_size;
         let ref_y = &yuv_ref[ref_off..ref_off + y_size];
         let ref_u = &yuv_ref[ref_off + y_size..ref_off + y_size + uv_size];
@@ -339,25 +284,15 @@ fn decode_fixture(case: &CorpusCase) -> Option<DecodeReport> {
             uv_sse: us + vs,
         }));
     }
-    let visible_idx = visible_idx_total;
-
-    Some(DecodeReport {
-        per_frame,
-        visible_produced: visible_idx,
-        fatal,
-    })
+    per_frame
 }
 
-/// Pretty-print + tier-aware assertion.
 fn evaluate(case: &CorpusCase) {
-    let report = match decode_fixture(case) {
-        Some(r) => r,
-        None => return, // missing fixture — already logged
-    };
+    let per_frame = decode_fixture(case);
 
     let mut agg = FrameDiff::default();
     let mut errors: Vec<String> = Vec::new();
-    for (i, r) in report.per_frame.iter().enumerate() {
+    for (i, r) in per_frame.iter().enumerate() {
         match r {
             Ok(d) => {
                 eprintln!(
@@ -384,10 +319,9 @@ fn evaluate(case: &CorpusCase) {
 
     let pct = agg.pct();
     eprintln!(
-        "[{:?}] {}: aggregate {}/{} exact ({pct:.2}%), \
+        "[BitExact] {}: aggregate {}/{} exact ({pct:.2}%), \
          Y max {} PSNR {:.2} dB, UV max {} PSNR {:.2} dB, \
-         visible_produced={}/{}{}",
-        case.tier,
+frames={}",
         case.name,
         agg.y_exact + agg.uv_exact,
         agg.y_total + agg.uv_total,
@@ -395,74 +329,27 @@ fn evaluate(case: &CorpusCase) {
         agg.y_psnr(),
         agg.uv_max,
         agg.uv_psnr(),
-        report.visible_produced,
         case.n_frames,
-        match &report.fatal {
-            Some(f) => format!(", first_fatal=\"{f}\""),
-            None => String::new(),
-        }
     );
 
-    match case.tier {
-        Tier::BitExact => {
-            assert!(
-                errors.is_empty(),
-                "{}: {} frame errors prevented bit-exact comparison: {:?}",
-                case.name,
-                errors.len(),
-                errors
-            );
-            assert_eq!(
-                agg.y_exact + agg.uv_exact,
-                agg.y_total + agg.uv_total,
-                "{}: not bit-exact (Y max {} PSNR {:.2} dB, UV max {} PSNR {:.2} dB; {:.4}% match)",
-                case.name,
-                agg.y_max,
-                agg.y_psnr(),
-                agg.uv_max,
-                agg.uv_psnr(),
-                pct
-            );
-        }
-        Tier::ReportOnly => {
-            // Don't fail. The eprintln output above is the report.
-            // TODO(dirac-corpus): tighten to BitExact once the
-            // underlying decoder gap is closed.
-            let _ = pct;
-        }
-        Tier::Bounded {
-            min_match_pct,
-            max_luma,
-            max_chroma,
-        } => {
-            assert!(
-                pct >= min_match_pct,
-                "{}: match rate {:.4}% fell below the {:.4}% floor \
-                 (regression?) — Y max {} PSNR {:.2} dB, UV max {} PSNR {:.2} dB",
-                case.name,
-                pct,
-                min_match_pct,
-                agg.y_max,
-                agg.y_psnr(),
-                agg.uv_max,
-                agg.uv_psnr(),
-            );
-            assert!(
-                agg.y_max <= max_luma,
-                "{}: luma max error {} exceeds bound {}",
-                case.name,
-                agg.y_max,
-                max_luma,
-            );
-            assert!(
-                agg.uv_max <= max_chroma,
-                "{}: chroma max error {} exceeds bound {}",
-                case.name,
-                agg.uv_max,
-                max_chroma,
-            );
-        }
-    }
+    assert!(
+        errors.is_empty(),
+        "{}: {} frame errors prevented bit-exact comparison: {:?}",
+        case.name,
+        errors.len(),
+        errors
+    );
+    assert_eq!(
+        agg.y_exact + agg.uv_exact,
+        agg.y_total + agg.uv_total,
+        "{}: not bit-exact (Y max {} PSNR {:.2} dB, UV max {} PSNR {:.2} dB; {:.4}% match)",
+        case.name,
+        agg.y_max,
+        agg.y_psnr(),
+        agg.uv_max,
+        agg.uv_psnr(),
+        pct
+    );
 }
 
 // ---------------------------------------------------------------------------
@@ -470,7 +357,7 @@ fn evaluate(case: &CorpusCase) {
 // ---------------------------------------------------------------------------
 //
 // As of round-408 **every fixture in the corpus decodes bit-exactly**
-// against the reference and is pinned at `Tier::BitExact`: the five
+// against the reference and is pinned at `BitExact`: the five
 // intra-only cases (`i-only-tiny`, `vc2-low-delay-tiny`,
 // `vc2-low-delay-3pics`, `interlaced-720x576-i-only`,
 // `chroma-422-720x576`), the two integer-pel inter cases (`i-then-p`,
@@ -490,6 +377,7 @@ fn evaluate(case: &CorpusCase) {
 /// 320×240 4:2:0 8-bit, DD 9,7 wavelet, depth 3.
 /// Trace: docs/video/dirac/fixtures/i-only-tiny-320x240/trace.txt.gz
 #[test]
+#[ignore = "requires the separate docs/video/dirac/fixtures checkout"]
 fn corpus_i_only_tiny_320x240() {
     evaluate(&CorpusCase {
         name: "i-only-tiny-320x240",
@@ -499,7 +387,6 @@ fn corpus_i_only_tiny_320x240() {
         sub: Subsampling::Yuv420,
         // Bit-exact since round-118: the §5.4 unbiased-mean (`+1`)
         // rounding in intra DC subband prediction was corrected.
-        tier: Tier::BitExact,
         bytes_per_sample: 1,
     });
 }
@@ -510,6 +397,7 @@ fn corpus_i_only_tiny_320x240() {
 /// for this slice).
 /// Trace: docs/video/dirac/fixtures/i-then-p-320x240/trace.txt.gz
 #[test]
+#[ignore = "requires the separate docs/video/dirac/fixtures checkout"]
 fn corpus_i_then_p_320x240() {
     evaluate(&CorpusCase {
         name: "i-then-p-320x240",
@@ -521,7 +409,6 @@ fn corpus_i_then_p_320x240() {
         // (`div_euclid` floor) fix for intra-block DC prediction inside
         // inter pictures closed the residual ~1% pixel gap left after
         // round-125's §13.2.1 inter quant-offset fix.
-        tier: Tier::BitExact,
         bytes_per_sample: 1,
     });
 }
@@ -536,6 +423,7 @@ fn corpus_i_then_p_320x240() {
 /// counterpart.
 /// Trace: docs/video/dirac/fixtures/i-p-b-320x240/trace.txt.gz
 #[test]
+#[ignore = "requires the separate docs/video/dirac/fixtures checkout"]
 fn corpus_i_p_b_320x240() {
     evaluate(&CorpusCase {
         name: "i-p-b-320x240",
@@ -547,7 +435,6 @@ fn corpus_i_p_b_320x240() {
         // (`div_euclid` floor) fix for intra-block DC prediction inside
         // inter pictures. Both the P frame and the B frame now match
         // the oracle byte-for-byte across all three pictures (I, P, B).
-        tier: Tier::BitExact,
         bytes_per_sample: 1,
     });
 }
@@ -558,6 +445,7 @@ fn corpus_i_p_b_320x240() {
 /// in the trace).
 /// Trace: docs/video/dirac/fixtures/vc2-low-delay-tiny-320x240/trace.txt
 #[test]
+#[ignore = "requires the separate docs/video/dirac/fixtures checkout"]
 fn corpus_vc2_low_delay_tiny_320x240() {
     evaluate(&CorpusCase {
         name: "vc2-low-delay-tiny-320x240",
@@ -566,7 +454,6 @@ fn corpus_vc2_low_delay_tiny_320x240() {
         n_frames: 1,
         sub: Subsampling::Yuv420,
         // Bit-exact since round-118 (intra DC prediction `mean` fix).
-        tier: Tier::BitExact,
         bytes_per_sample: 1,
     });
 }
@@ -577,6 +464,7 @@ fn corpus_vc2_low_delay_tiny_320x240() {
 /// pictures will produce wrong output starting with picture #1.
 /// Trace: docs/video/dirac/fixtures/vc2-low-delay-3pics-320x240/trace.txt
 #[test]
+#[ignore = "requires the separate docs/video/dirac/fixtures checkout"]
 fn corpus_vc2_low_delay_3pics_320x240() {
     evaluate(&CorpusCase {
         name: "vc2-low-delay-3pics-320x240",
@@ -585,7 +473,6 @@ fn corpus_vc2_low_delay_3pics_320x240() {
         n_frames: 3,
         sub: Subsampling::Yuv420,
         // Bit-exact since round-118 (intra DC prediction `mean` fix).
-        tier: Tier::BitExact,
         bytes_per_sample: 1,
     });
 }
@@ -595,6 +482,7 @@ fn corpus_vc2_low_delay_3pics_320x240() {
 /// 320×240 fixtures — exercises the IDWT recursion-depth handling).
 /// Trace: docs/video/dirac/fixtures/interlaced-720x576-i-only/trace.txt.gz
 #[test]
+#[ignore = "requires the separate docs/video/dirac/fixtures checkout"]
 fn corpus_interlaced_720x576_i_only() {
     evaluate(&CorpusCase {
         name: "interlaced-720x576-i-only",
@@ -604,7 +492,6 @@ fn corpus_interlaced_720x576_i_only() {
         sub: Subsampling::Yuv420,
         // Bit-exact since round-118 (intra DC prediction `mean` fix);
         // also confirms the depth-4 IDWT recursion is correct.
-        tier: Tier::BitExact,
         bytes_per_sample: 1,
     });
 }
@@ -631,6 +518,7 @@ fn corpus_interlaced_720x576_i_only() {
 /// been bit-exact since.
 /// Trace: docs/video/dirac/fixtures/interlaced-720x576-i-then-p-wavelet-5-3/trace.txt.gz
 #[test]
+#[ignore = "requires the separate docs/video/dirac/fixtures checkout"]
 fn corpus_interlaced_720x576_i_then_p_wavelet_5_3() {
     evaluate(&CorpusCase {
         name: "interlaced-720x576-i-then-p-wavelet-5-3",
@@ -640,7 +528,6 @@ fn corpus_interlaced_720x576_i_then_p_wavelet_5_3() {
         sub: Subsampling::Yuv420,
         // Bit-exact since round-408 (integer-part-clamp edge extension
         // in the §15.8.10 sub-pel fetch).
-        tier: Tier::BitExact,
         bytes_per_sample: 1,
     });
 }
@@ -662,6 +549,7 @@ fn corpus_interlaced_720x576_i_then_p_wavelet_5_3() {
 /// all bands `length=0`) because the reference decoder mis-reconstructs
 /// skip pictures (`zero_res=1`) — see the fixture's `notes.md`.
 #[test]
+#[ignore = "requires the separate docs/video/dirac/fixtures checkout"]
 fn corpus_edge_mc_probes_320x240() {
     evaluate(&CorpusCase {
         name: "edge-mc-probes-320x240",
@@ -671,7 +559,6 @@ fn corpus_edge_mc_probes_320x240() {
         sub: Subsampling::Yuv420,
         // Bit-exact from the day the fixture was staged (round-408, the
         // same round the integer-part-clamp edge extension landed).
-        tier: Tier::BitExact,
         bytes_per_sample: 1,
     });
 }
@@ -683,6 +570,7 @@ fn corpus_edge_mc_probes_320x240() {
 /// 2*360*576).
 /// Trace: docs/video/dirac/fixtures/chroma-422-720x576-i-only/trace.txt.gz
 #[test]
+#[ignore = "requires the separate docs/video/dirac/fixtures checkout"]
 fn corpus_chroma_422_720x576_i_only() {
     evaluate(&CorpusCase {
         name: "chroma-422-720x576-i-only",
@@ -692,7 +580,6 @@ fn corpus_chroma_422_720x576_i_only() {
         sub: Subsampling::Yuv422,
         // Bit-exact since round-118 (intra DC prediction `mean` fix);
         // also confirms 4:2:2 chroma-plane decode is correct.
-        tier: Tier::BitExact,
         bytes_per_sample: 1,
     });
 }
@@ -704,6 +591,7 @@ fn corpus_chroma_422_720x576_i_only() {
 /// equals the analytic source pattern exactly; planes are LE 16-bit
 /// words (low 10 bits — the `Yuv420P10Le` packing on both sides).
 #[test]
+#[ignore = "requires the separate docs/video/dirac/fixtures checkout"]
 fn corpus_hq_10bit_preset3_64x64() {
     evaluate(&CorpusCase {
         name: "hq-10bit-preset3-64x64",
@@ -712,7 +600,6 @@ fn corpus_hq_10bit_preset3_64x64() {
         n_frames: 1,
         sub: Subsampling::Yuv420,
         // Bit-exact from the day the fixture was staged (round-417).
-        tier: Tier::BitExact,
         bytes_per_sample: 2,
     });
 }
@@ -722,6 +609,7 @@ fn corpus_hq_10bit_preset3_64x64() {
 /// decoder validates. Reference-cross-decoded ground truth,
 /// `Yuv420P12Le` packing.
 #[test]
+#[ignore = "requires the separate docs/video/dirac/fixtures checkout"]
 fn corpus_hq_12bit_preset4_64x64() {
     evaluate(&CorpusCase {
         name: "hq-12bit-preset4-64x64",
@@ -730,7 +618,6 @@ fn corpus_hq_12bit_preset4_64x64() {
         n_frames: 1,
         sub: Subsampling::Yuv420,
         // Bit-exact from the day the fixture was staged (round-417).
-        tier: Tier::BitExact,
         bytes_per_sample: 2,
     });
 }
@@ -744,6 +631,7 @@ fn corpus_hq_12bit_preset4_64x64() {
 /// staging time): `((x*17 + y*31 + seed*7) * 2654435761) mod 2^16`,
 /// Y/U/V seeds 1/5/9.
 #[test]
+#[ignore = "requires the separate docs/video/dirac/fixtures checkout"]
 fn corpus_hq_16bit_fullrange_64x64() {
     evaluate(&CorpusCase {
         name: "hq-16bit-fullrange-64x64",
@@ -752,7 +640,6 @@ fn corpus_hq_16bit_fullrange_64x64() {
         n_frames: 1,
         sub: Subsampling::Yuv420,
         // Bit-exact by construction (q0 lossless; expected == pattern).
-        tier: Tier::BitExact,
         bytes_per_sample: 2,
     });
 }
@@ -766,10 +653,8 @@ fn corpus_hq_16bit_fullrange_64x64() {
 /// anchor content — pinning that deep-colour inter encode composes
 /// with real corpus-anchored content (not just synthetic planes) at
 /// 10, 12 and 16 bits, and that the encode is deterministic.
-///
-/// Skips (like every corpus test) when `docs/` is absent — the
-/// standalone crate checkout has no fixtures.
 #[test]
+#[ignore = "requires the separate docs/video/dirac/fixtures checkout"]
 fn deep_fixture_anchored_inter_p_chains_bit_exact() {
     use oxideav_dirac::encoder::{EncoderParams, make_minimal_sequence_with_signal_range};
     use oxideav_dirac::encoder_inter::{
@@ -812,17 +697,7 @@ fn deep_fixture_anchored_inter_p_chains_bit_exact() {
 
     for (name, sr) in cases {
         let drc_path = fixture_dir(name).join("input.drc");
-        let drc = match fs::read(&drc_path) {
-            Ok(b) => b,
-            Err(e) => {
-                eprintln!(
-                    "skip {name}: missing {} ({e}). docs/ corpus is in the \
-                     workspace umbrella repo.",
-                    drc_path.display()
-                );
-                return;
-            }
-        };
+        let drc = fs::read(&drc_path).unwrap_or_else(|e| panic!("{}: {e}", drc_path.display()));
 
         // Decode the fixture picture — the anchor source.
         let mut dec = DiracDecoder::new(CodecId::new(oxideav_dirac::CODEC_ID_STR));
